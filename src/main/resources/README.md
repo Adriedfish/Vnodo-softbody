@@ -1,74 +1,39 @@
-# Vnodo
+# Vnodo · 0.72beta
 
-Vettura 皮卡的节点式柔体碰撞附属模组。撞击后的凹陷、褶皱、梁缩短/断裂、三角破面都会保留；形变向周边车身扩散，碰撞盒跟随变形后的外壳。
+**给 Minecraft 里的 Vettura T15 皮卡加上软体碰撞。**
 
-Node-based soft-body crash addon for Vettura pickup trucks: persistent panel deformation, a physical crush field, and collision boxes driven by the deformed shell.
+同一辆皮卡，以相同速度撞上一堵墙。正面撞上去，观察保险杠和机盖怎样向后压缩。再让左前角先接触墙面，看看两侧翼子板的折痕有什么不同。把车倒出来，碰撞留下的凹陷依然看得见。
 
-> 版本 **0.7.1-beta** · Minecraft 1.20.1 · Forge 47.x · Java 17
+Vnodo 用节点和连接梁模拟车身。撞击会改变梁的长度，部分连接可能断裂。零件只要还连着主体，就可能继续挂在车上。连接完全断开后，Vnodo 会按脱离的结构单独计算运动。
 
-- 仓库 / 源码：<https://github.com/Adriedfish/Vnodo-softbody>
-- 下载与更新日志：<https://github.com/Adriedfish/Vnodo-softbody/releases>
-- 问题反馈：<https://github.com/Adriedfish/Vnodo-softbody/issues>
+[下载与更新](https://github.com/Adriedfish/Vnodo-softbody/releases) · [反馈问题](https://github.com/Adriedfish/Vnodo-softbody/issues)
 
-## 0.7.1-beta 更新
+## 安装
 
-- 默认物理档从 `hard` 软一档到 `default`：前保险杠 0.80、机盖 0.50、车身 0.70、车斗 0.90、后车身 0.80、尾门 0.70，车轮保持 1.00。
-- 设置页恢复 `default / soft / hard` 三个预设和 7 个区域滑条，拖动即时生效。
-- 旧 0.7.0 的 hard 配置首次加载会自动迁移到新 default，不需要删配置。
-- 包含 auditfix2 的软-软碰撞法线刷新和读档尾部压溃上限修复。
-- 审计收尾：存档补朝向、统一释放链路、碰撞场长度/版本/有限值校验、服务端统一接管 Vettura pickup、遗留实体单端步进、实体命中独立损伤窗口，并清掉三处死代码。
+| 项目 | 版本 |
+| --- | --- |
+| Minecraft Java 版 | 1.20.1 |
+| Forge / Java | 47.x / 17 |
+| [Vettura](https://www.curseforge.com/minecraft/mc-mods/vettura) | **仅限 Forge 1.2.9** |
+| [Vextris](https://www.curseforge.com/minecraft/mc-mods/vextris) | 推荐 0.1.6 |
 
----
+备份存档后，将两个前置模组和 `vnodo-0.72beta.jar` 放进同一实例的 `mods` 文件夹。只保留一个 Vnodo 版本。首次体验建议使用单人测试世界。
 
-## 这是什么
+## 第一次试车
 
-Vnodo 只接管软体和渲染；Vettura 继续管理生命值、零件、轮胎、玻璃、修理与 HUD。
+生成一辆 T15 皮卡，在平直路段留出加速距离。打开 Vettura 设置页顶部的 Vnodo 入口，可选择软、默认和硬三种预设，调整各区域参数，也可关闭调试信息。碰撞箱细分可选 500、250 和 125 毫米，建议先用默认的 250 毫米。
 
-- 持久化钣金形变：内陷、褶皱、梁缩短/断裂、三角破面不会自动复原
-- 物理压溃场：形变按物理规律向周边扩散，不是固定静态碰撞盒
-- 碰撞盒跟随变形外壳：残骸的碰撞判定与外观一致
-- 前后压溃分开限幅，高速前撞有扫掠检测，不会穿墙
-- 工具箱修理：BODY 修理项完成即恢复软体
-- 软体存档：按世界/维度/车辆 UUID 保存，重进自动恢复
+想对比损伤，可以用两辆新车分别做正碰和偏撞。记录车速、预设和撞击角度，等几秒再看车身回弹后留下的形状。
 
-## 构建
+## 测试版须知
 
-需要 JDK 17。
+修车后可能出现外观和碰撞范围不一致。高速碰撞可能出现短时卡顿。调试信息默认开启，可在 Vnodo 设置中关闭。初次撞击时的掉件接管和多人同步仍需实机验证。遇到异常请附上前置版本、车速、预设、地形及复现步骤，日志请先去掉私人信息。
 
-1. 把这两个依赖放进 `libs/`（**它们不随本仓库分发**，作者 Antaurora，All Rights Reserved）：
-   - `vettura-1.2.1.jar`
-   - `vextris-forge-1.20.1-0.1.4.2.jar`
-2. 构建：
+Vnodo 是面向 Vettura 的独立附属模组，前置模组由 Antaurora 制作，需单独安装。
 
-```bash
-./gradlew build          # Windows: gradlew.bat build
-./gradlew jar --offline --no-daemon   # 只出 jar
-```
+## 开发者构建
 
-产物在 `build/libs/vnodo-<version>.jar`。没有 `libs/` 里的两个 jar 会编译失败，这是有意为之——不把别人的模组塞进仓库。
-
-## 目录结构
-
-```
-src/main/java/com/bamng/core     软体节点/梁/三角面、压溃场、损伤图、快照
-src/main/java/com/bamng/client   客户端运行时、渲染、设置页、调试 HUD
-src/main/java/com/bamng/mixin    Vettura 的碰撞与损伤接管
-src/main/resources               mods.toml、语言文件、README/CHANGELOG/LICENSE
-tools/probe                      无头验证探针（不参与构建）
-```
-
-## 无头验证
-
-这些类在 main 源集里，可以直接用 java 跑，不需要启动游戏：
-
-```bash
-java -cp "build/classes/java/main;build/resources/main;libs/*" com.bamng.core.BamngTestSuite
-java -cp "build/classes/java/main;build/resources/main;libs/*" com.bamng.core.BamngT15CrashTest
-javac -cp "build/classes/java/main;libs/*" -d tools/probe tools/probe/VnodoFrontSpeedProbe.java
-java -cp "build/classes/java/main;build/resources/main;libs/*;tools/probe" VnodoFrontSpeedProbe
-```
-
-末行出现 `BAMNG SUITE OK`、`T15 CRASH OK`、`FRONT SPEED PROBE OK` 即通过。这是无头探针，不等于实机验证。
+使用 JDK 17，将 `vettura-forge-1.20.1-1.2.9.jar` 和 `vextris-forge-1.20.1-0.1.6.jar` 放入 libs 目录。在对应的 0.72beta 源码目录执行 `./gradlew jar`，Windows 使用 `gradlew.bat jar`。成品位于 build/libs。
 
 ## 许可与版权（不得删除）
 
@@ -79,3 +44,16 @@ CC BY-NC-SA 4.0。允许免费使用、学习、修改、二次开发、收录�
 ## 致谢
 
 - [Vettura](https://www.curseforge.com/minecraft/mc-mods/vettura) 与 [Vextris](https://www.curseforge.com/minecraft/mc-mods/vextris)，作者 Antaurora。本模组是它们之上的第三方附属，不包含它们的任何代码或资源。
+
+### 功能与格式参考
+
+以下项目用于功能对标、格式研究或工具链参考；当前版本未直接包含其源代码。实际引入的第三方代码与许可证会逐项记录在 `THIRD_PARTY_NOTICES.md`。
+
+- [Rigs of Rods](https://github.com/RigsOfRods/rigs-of-rods)（GPL-3.0）：节点/梁、三角化、机盖/车门/保险杠可开可掉的 flexbody 做法，以及 `submesh` / `contacters` / `detacher` 的功能参考。未复制代码。
+- [BeamNG Blender JBeam Editor](https://github.com/BeamNG/Blender-JBeam-Editor)（MIT）：JBeam 格式、整车子 `.pc` 导入和节点/梁/三角编辑的解析参考。
+- [Jolt Physics](https://github.com/jrouwe/JoltPhysics) / [Jolt JNI](https://github.com/stephengold/jolt-jni)（MIT）：碰撞、约束和软体后端参考。
+- [BlockPhysics](https://github.com/emortaldev/BlockPhysics)（MIT）：Minecraft 侧 Jolt 初始化、对象层、射线和接触监听参考。
+- [FoxPhysic](https://github.com/Atimenka/FoxPhysic)（MIT）：XPBD 软体、自碰撞、撕裂、命令和公共 API 参考。
+- [beamng-lan-multiplayer](https://github.com/L1ttleWizard/beamng-lan-multiplayer)（未提供许可证）：损伤增量同步、ghost mode 和 reset 的功能参考。未复制代码。
+- [BeamNGpy](https://github.com/BeamNG/BeamNGpy)（MIT）：自动碰撞测试与传感器工具参考。
+

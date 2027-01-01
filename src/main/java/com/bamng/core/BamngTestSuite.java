@@ -13,6 +13,10 @@ public final class BamngTestSuite {
         BamngLatticeTest.main(args);
         BamngSnapshotTest.main(args);
         BamngVehiclePairTest.main(args);
+        BamngDrivePoseTest.main(args);
+        BamngT15LinkageTest.main(args);
+        BindingCodecTest.main(args);
+        BamngRobustnessTest.main(args);
         System.out.println("BAMNG SUITE OK");
     }
 }

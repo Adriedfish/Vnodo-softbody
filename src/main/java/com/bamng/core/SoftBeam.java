@@ -13,6 +13,7 @@ import java.util.List;
  * very stiff lattices.</p>
  */
 public final class SoftBeam {
+    boolean tailgateRib;
     /** Sentinel matching BeamNG's "FLT_MAX". */
     public static final double FLT_MAX = Float.MAX_VALUE;
 
@@ -32,8 +33,21 @@ public final class SoftBeam {
     public double breakStrain;
 
     public boolean broken;
+    /** Debug only: how many break events have been printed this run. */
+    private static int dbgBreakPrints = 0;
     public boolean deformed;
     public double plasticStrain;
+    /**
+     * Plastic work already spent in this beam, joules.  A beam has a finite
+     * energy budget (yield force times its plastic travel); without this the
+     * solver kept yielding the same member forever because restLength alone
+     * does not remember how much energy went into it.  Persisted in the
+     * snapshot.
+     */
+    public float tearDamage;
+    public double plasticWork;
+    /** Remaining plastic energy budget, joules.  Set from section and grade. */
+    public double plasticWorkLimit = Double.POSITIVE_INFINITY;
     public int yieldCount;
 
     /** Last evaluated axial strain and force. */
@@ -105,13 +119,20 @@ public final class SoftBeam {
      * confirmed crash window; ordinary driving compression must reload the
      * elastic spring and must not shorten the rest length.
      */
-    public boolean foldEnabled = true;
+    public boolean foldEnabled = false;
+    /**
+     * How much of each fold step this member may take, 0..1.  Set per tick from
+     * the crash severity so a 50 km/h hit folds less of the crush zone than a
+     * 130 km/h hit; 1.0 outside a crash window (where folding is disabled
+     * anyway).
+     */
+    public double crashSeverity = 1.0;
     /**
      * Permanent plastic flow (both the discrete front fold and the legacy
      * continuous branch) is disabled while the truck is merely driving.
      * Elastic compression still works; only rest-length changes are gated.
      */
-    public boolean plasticEnabled = true;
+    public boolean plasticEnabled = false;
 
     /** Last tick this beam was settled by applyWallDents (one pass per tick). */
     public long wallDentTick = Long.MIN_VALUE;
@@ -120,6 +141,8 @@ public final class SoftBeam {
     public boolean forceDamage = true;
 
     /** breakGroup event graph membership. */
+    /** Diagnostic: which branch wrote plastic (fold / flow / tension / legacy). */
+    public static long diagFold, diagFlow, diagTension, diagLegacy;
     public final List<String> breakGroups = new ArrayList<>();
 
     /**
@@ -218,11 +241,12 @@ public final class SoftBeam {
                 // Outside a crash window this branch is inert: ordinary
                 // gravity/suspension compression must not ratchet the nose
                 // shorter while the truck is simply driving.
-                if (this.foldEnabled) {
+                if (this.foldEnabled && this.plasticWork < this.plasticWorkLimit) {
                     this.foldAccum += Math.abs(deform);
                     if (this.foldAccum + 1.0e-9 >= this.foldStep
                             && restLength > floor + 1.0e-9) {
-                        double step = Math.min(this.foldStep, restLength - floor);
+                        double step = Math.min(this.foldStep * this.crashSeverity,
+                                restLength - floor);
                         double nextLength = restLength - step;
                         double applied = nextLength - oldLength;
                         restLength = nextLength;
@@ -238,6 +262,12 @@ public final class SoftBeam {
                                     Math.min(-maxNegStress, beamStrength));
                         }
                         plasticStrain += Math.abs(applied);
+                        // The fold path is the main plastic route on a real
+                        // vehicle (fold enabled beams=578 step=0.045), so the
+                        // energy budget has to be charged here too.  Charging
+                        // only the two wall-dent paths left plasticWork at 0
+                        // for every driving-impact fold.
+                        plasticWork += Math.abs(maxPosStress) * Math.abs(applied);
                         yieldCount++;
                         deformed = true;
                         lastSolveYielded = true;
@@ -250,7 +280,7 @@ public final class SoftBeam {
                         applyFoldPlastic(na, nb, step);
                     }
                 }
-            } else {
+            } else if (this.plasticWork < this.plasticWorkLimit) {
                 double nextLength = Math.max(floor, Math.max(0.1, restLength + deform));
                 double applied = nextLength - oldLength;
                 restLength = nextLength;
@@ -268,11 +298,13 @@ public final class SoftBeam {
                             Math.min(-maxNegStress, beamStrength));
                 }
                 plasticStrain += Math.abs(applied);
+                plasticWork += Math.abs(maxPosStress) * Math.abs(applied);
                 yieldCount++;
                 deformed = true;
                 lastSolveYielded = true;
             }
-        } else if (force > -maxNegStress && extension > 0.0) {
+        } else if (force > -maxNegStress && extension > 0.0
+                && this.plasticWork < this.plasticWorkLimit) {
             double maxTension = -maxNegStress;
             double yieldLength = maxTension / Math.max(1.0e-9, k);
             double deform = extension - yieldLength * (1.0 - plasticityRate);
@@ -290,6 +322,9 @@ public final class SoftBeam {
             }
             beamStrength -= applied * k;
             plasticStrain += Math.abs(applied);
+            // Tension yield also lowers beamStrength; charge the budget at the
+            // current yield force so a beam cannot be stretched forever.
+            plasticWork += Math.abs(maxNegStress) * Math.abs(applied);
             yieldCount++;
             deformed = true;
             lastSolveYielded = true;
@@ -427,6 +462,14 @@ public final class SoftBeam {
         }
 
         if (shouldBreak) {
+            if (Boolean.getBoolean("vnodo.ncap.debug") && dbgBreakPrints < 8) {
+                dbgBreakPrints++;
+                System.out.println(String.format(java.util.Locale.ROOT,
+                        "   dbg breakAt #%d-#%d rest=%.2f len=%.2f f=%.0f strength=%.0f fd=%b strain=%.2f/%.2f type=%d",
+                        this.a, this.b, this.originalRestLength, length,
+                        lastForce, beamStrength, forceDamage, lastStrain, breakStrain,
+                        breakGroupType));
+            }
             broken = true;
             return true;
         }
@@ -434,11 +477,16 @@ public final class SoftBeam {
     }
 
     private void applyPlasticFlow(double strainLength, double flow) {
+        if (plasticWork >= plasticWorkLimit) {
+            return;
+        }
         double limit = originalRestLength * deformLimit;
         double next = restLength + strainLength * flow;
         next = Math.max(originalRestLength - limit, Math.min(originalRestLength + limit, next));
+        double applied = next - restLength;
         restLength = next;
         plasticStrain += Math.abs(strainLength);
+        plasticWork += Math.max(1.0, Math.abs(maxPosStress)) * Math.abs(applied);
         yieldCount++;
         deformed = true;
         // Plastic flow is permanent geometry, not a softer spring.  Keeping
@@ -451,6 +499,11 @@ public final class SoftBeam {
      * The solver has already moved the live nodes; this keeps the rest shape
      * (target + plastic) folded after the spring settles back.
      */
+    /** Same permanent offset the object solver writes, for the flat kernel. */
+    public static void applyFoldPlasticExternal(SoftNode na, SoftNode nb, double step) {
+        applyFoldPlastic(na, nb, step);
+    }
+
     private static void applyFoldPlastic(SoftNode na, SoftNode nb, double step) {
         double dx = nb.position.x - na.position.x;
         double dy = nb.position.y - na.position.y;
@@ -463,8 +516,15 @@ public final class SoftBeam {
         double ux = dx / len * half;
         double uy = dy / len * half;
         double uz = dz / len * half;
-        addPlasticOffset(na, ux, uy, uz);
-        addPlasticOffset(nb, -ux, -uy, -uz);
+        // Each node takes its share of the fold, 1/valence.  Ten rails meeting
+        // at one seam used to add ten full folds to that node, which is where
+        // the 0.81 m of permanent sag came from -- and the fix for that is
+        // accounting, not a ceiling.  A node with a single beam still takes the
+        // whole fold.
+        double wa = 1.0 / Math.max(1, na.beamCount);
+        double wb = 1.0 / Math.max(1, nb.beamCount);
+        addPlasticOffset(na, ux * wa, uy * wa, uz * wa);
+        addPlasticOffset(nb, -ux * wb, -uy * wb, -uz * wb);
 
         // A pure axial shortening reads as the whole nose being pushed
         // straight back.  A real stamped rail buckles into a kink first.
@@ -472,11 +532,13 @@ public final class SoftBeam {
         // member: shared nodes accumulate the same sign (no cancellation at
         // a panel seam), while the front-most folds get more events and the
         // result is a smooth banana-shaped drop instead of a knife cut.
+        // The share is 1/valence, same as the axial part, so the shape follows
+        // the lattice instead of the number of edges that happen to meet.
         double lateral = (na.rest.z + nb.rest.z) * 0.5;
         double sag = Math.min(0.035, Math.abs(step) * 0.55);
         double side = lateral >= 0.0 ? 1.0 : -1.0;
-        addPlasticOffset(na, 0.0, -sag, side * sag * 0.10);
-        addPlasticOffset(nb, 0.0, -sag, side * sag * 0.10);
+        addPlasticOffset(na, 0.0, -sag * wa, side * sag * 0.10 * wa);
+        addPlasticOffset(nb, 0.0, -sag * wb, side * sag * 0.10 * wb);
     }
 
     private static void addPlasticOffset(SoftNode node, double dx, double dy, double dz) {
@@ -484,6 +546,11 @@ public final class SoftBeam {
         double py = node.plasticY + dy;
         double pz = node.plasticZ + dz;
         double limit = node.plasticLimit;
+        // Only an authored envelope stops the offset.  A default (no limit) is
+        // left alone on purpose: the structural limits are beam yield, beam
+        // break and contact, not a distance clamp.  A hard ceiling would make
+        // the hardest hits the most censored ones, which is exactly the failure
+        // this project already paid for once.
         if (limit > 0.0 && limit < Double.MAX_VALUE) {
             double d = Math.sqrt(px * px + py * py + pz * pz);
             if (d > limit && d > 1.0e-9) {
@@ -503,6 +570,8 @@ public final class SoftBeam {
         broken = false;
         restLength = originalRestLength;
         plasticStrain = 0.0;
+        plasticWork = 0.0;
+        tearDamage = 0;
         yieldCount = 0;
         foldAccum = 0.0;
         foldEvents = 0;

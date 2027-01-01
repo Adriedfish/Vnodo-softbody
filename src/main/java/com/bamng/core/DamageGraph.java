@@ -280,6 +280,20 @@ public final class DamageGraph {
         }
     }
 
+    /** Bc already evaluated the strength. Use the same bookkeeping and
+     * passive/active group semantics as the ordinary damage pass. */
+    void recordKernelBreak(SoftBeam beam) {
+        if (beam.broken) return;
+        beam.broken = true;
+        brokenBeamCount++;
+        pending.add(beam);
+        for (Listener listener : listeners) listener.onBeamBroken(beam);
+    }
+
+    void finishKernelBreaks() {
+        while (!pending.isEmpty()) onBroken(pending.poll());
+    }
+
     private void onBroken(SoftBeam beam) {
         // Record every group the broken beam belongs to.  Passive (type 1)
         // groups must not cascade, but they still need to stay visible as a
@@ -341,34 +355,57 @@ public final class DamageGraph {
         if (group == null || group.isBlank()) {
             return;
         }
+        if (Boolean.getBoolean("vnodo.ncap.debug")) {
+            System.out.println("   dbg groupBreak " + group + " hard=" + ignoreZone);
+            new RuntimeException("groupBreak " + group).printStackTrace(System.out);
+        }
         damagedGroups.add(group);
-        if (!brokenGroups.add(group)) {
+        if (brokenGroups.contains(group)) {
             return;
         }
 
         List<SoftBeam> members = breakGroups.get(group);
+        boolean complete = true;
         if (members != null) {
             for (SoftBeam member : members) {
-                if (!member.broken && (ignoreZone || inBreakZone(member))) {
-                    if (!ignoreZone && this.breakZoneActive && this.breakBudget <= 0) {
+                if (member.broken) {
+                    continue;
+                }
+                if (!ignoreZone && this.breakZoneActive) {
+                    if (!inBreakZone(member)) {
+                        // A member outside this impact zone is still welded
+                        // to the chassis.  Do not detach the visual part yet.
+                        complete = false;
+                        continue;
+                    }
+                    if (this.breakBudget <= 0) {
+                        // Budget exhausted before the group is physically
+                        // severed.  Leave the group retryable instead of
+                        // marking it broken and hiding the surviving welds.
+                        complete = false;
                         break;
                     }
-                    if (member.breakFromGroup()) {
-                        brokenBeamCount++;
-                        if (!ignoreZone && this.breakZoneActive) {
-                            this.breakBudget--;
-                        }
+                }
+                if (member.breakFromGroup()) {
+                    brokenBeamCount++;
+                    if (!ignoreZone && this.breakZoneActive) {
+                        this.breakBudget--;
                     }
                     pending.add(member);
+                } else {
+                    complete = false;
                 }
             }
         }
-
+        if (!complete) {
+            return;
+        }
+        brokenGroups.add(group);
         for (Listener listener : listeners) {
             listener.onGroupBroken(group);
         }
         String part = partByBreakGroup.get(group);
-        if (part != null) {
+        if (part != null && parts.visible(part)) {
             parts.detach(part);
             for (Listener listener : listeners) {
                 listener.onPartDetached(part);
@@ -397,8 +434,8 @@ public final class DamageGraph {
 
     /**
      * D6: connected components over intact beams (union-find, deterministic
-     * order).  The largest component is the chassis; every other component is
-     * a detached cluster.
+     * order).  The component containing the cab floor is the chassis; the others
+     * are detached clusters.
      */
     public int[] connectedComponents(SoftNode[] nodes) {
         int[] parent = new int[nodes.length];
@@ -417,28 +454,45 @@ public final class DamageGraph {
         return root;
     }
 
-    /** Node indices outside the largest intact component, i.e. fallen parts. */
+    /** Prefer the surviving cab floor over a larger detached load bed.
+     * An anchor is a spring to the chassis pose, not a structural beam. */
+    int mainComponent(SoftNode[] nodes,int[] root) {
+        double low=Double.POSITIVE_INFINITY;
+        for(var n:nodes) if("cab".equals(n.part)) low=Math.min(low,n.rest.y);
+        int[] count=new int[root.length],floor=new int[root.length];
+        int main=-1;
+        for(var n:nodes) {
+            int r=root[n.index];
+            count[r]++;
+            if("cab".equals(n.part) && n.rest.y<=low+0.01) floor[r]++;
+        }
+        for(int r=0;r<count.length;r++) if(count[r]>0 && (main<0 ||
+                floor[r]>floor[main] || (floor[r]==floor[main] && count[r]>count[main]))) main=r;
+        return main;
+    }
+
     public List<Integer> detachedNodes(SoftNode[] nodes) {
-        int[] root = connectedComponents(nodes);
-        Map<Integer, Integer> counts = new LinkedHashMap<>();
-        for (int value : root) {
-            counts.merge(value, 1, Integer::sum);
-        }
-        int largest = -1;
-        int largestCount = -1;
-        for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
-            if (entry.getValue() > largestCount) {
-                largest = entry.getKey();
-                largestCount = entry.getValue();
-            }
-        }
-        List<Integer> out = new ArrayList<>();
-        for (int i = 0; i < root.length; i++) {
-            if (root[i] != largest) {
-                out.add(i);
-            }
-        }
+        int[] root=connectedComponents(nodes);
+        int main=mainComponent(nodes,root);
+        List<Integer> out=new ArrayList<>();
+        for(int i=0;i<root.length;i++) if(root[i]!=main) out.add(i);
         return out;
+    }
+
+    // A mount group can also come free as part of a larger disconnected island.
+    void publishDetachedParts(SoftNode[] nodes,boolean[] mask) {
+        for(String part:partByBreakGroup.values()) {
+            if(!parts.visible(part)) continue;
+            boolean whole=false;
+            for(var n:nodes) if(part.equals(n.part)) {
+                whole=mask[n.index];
+                if(!whole) break;
+            }
+            if(whole) {
+                parts.detach(part);
+                for(var listener:listeners) listener.onPartDetached(part);
+            }
+        }
     }
 
     private static int find(int[] parent, int i) {

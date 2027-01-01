@@ -95,6 +95,72 @@ public final class BamngForcedShellRenderer {
         pose.popPose();
     }
 
+    /** Survives truck frustum culling. Prefer the server's actual loose
+     * entity, then the authored loose mesh, then the detached shell faces. */
+    @SubscribeEvent
+    public static void debris(RenderLevelStageEvent event) {
+        if(event.getStage()!=RenderLevelStageEvent.Stage.AFTER_ENTITIES
+                || Boolean.getBoolean("bamng.forceShell") || Boolean.getBoolean("bamng.debugShell")) return;
+        Minecraft mc=Minecraft.getInstance();
+        if(mc.level==null) return;
+        var cam=event.getCamera().getPosition();
+        var buffers=mc.renderBuffers().bufferSource();
+        var pose=event.getPoseStack();
+        BamngVetturaPhysicsClient.forEachDebris((truck,body)->{
+            if(truck.level()!=mc.level) return;
+            var renderer=mc.getEntityRenderDispatcher().getRenderer(truck);
+            var nodes=body.world.nodeArray();
+            for(var island:body.world.debris()) {
+                if(!island.update() || island.center.distanceSquared(cam.x,cam.y,cam.z)>128*128) continue;
+                var part=com.bamng.core.T15Linkage.part(island.part);
+                if(part!=null && nativePart(mc,truck,part.ordinal())) continue;
+                pose.pushPose();
+                try {
+                    if(part!=null && renderer instanceof BamngPickupRenderer pickup) {
+                        var p=island.center;
+                        pose.translate(p.x-cam.x,p.y-cam.y,p.z-cam.z);
+                        pose.mulPose(new org.joml.Quaternionf(island.rotation));
+                        int light=net.minecraft.client.renderer.LevelRenderer.getLightColor(mc.level,
+                                net.minecraft.core.BlockPos.containing(p.x,p.y,p.z));
+                        pickup.loosePartRenderer().renderLoose(truck,part.ordinal(),event.getPartialTick(),pose,buffers,light);
+                    } else {
+                        pose.translate(-cam.x,-cam.y,-cam.z);
+                        var matrix=pose.last().pose();
+                        var out=buffers.getBuffer(RenderType.debugQuads());
+                        float[] color=colorFor(island.nodes.get(0));
+                        boolean drawn=false;
+                        for(var face:island.faces) if(!face.broken && !face.degenerate()){
+                            triangle(out,matrix,nodes[face.a],nodes[face.b],nodes[face.c],color);
+                            drawn=true;
+                        }
+                        if(!drawn) for(var node:island.nodes) chip(out,matrix,node,color);
+                        buffers.endBatch(RenderType.debugQuads());
+                    }
+                } finally {pose.popPose();}
+            }
+        });
+    }
+
+    private static boolean nativePart(Minecraft mc,PickupTruckEntity truck,int id) {
+        for(var entity:mc.level.entitiesForRendering())
+            if(entity instanceof com.antaurora.vettura.vehicle.VehiclePartEntity piece
+                    && !piece.isRemoved() && piece.source()==truck.getId() && piece.part()==id) return true;
+        return false;
+    }
+
+    // Tiny islands without surviving triangles still have finite volume.
+    private static void chip(VertexConsumer out,Matrix4f matrix,SoftNode node,float[] color) {
+        float r=(float)Math.max(0.012,Math.min(node.radius,0.055));
+        for(int axis=0;axis<3;axis++) for(int sign=-1;sign<=1;sign+=2) for(int i=0;i<4;i++){
+            float a=i==0 || i==3 ? -r : r,b=i<2 ? -r : r;
+            var p=node.position;
+            out.vertex(matrix,(float)p.x+(axis==0?sign*r:axis==1?b:a),
+                    (float)p.y+(axis==1?sign*r:axis==2?b:a),
+                    (float)p.z+(axis==2?sign*r:axis==0?b:a))
+                    .color(color[0],color[1],color[2],color[3]).endVertex();
+        }
+    }
+
     private static void triangle(VertexConsumer consumer, Matrix4f matrix,
                                  SoftNode a, SoftNode b, SoftNode c, float[] color) {
         // debugQuads consumes four vertices.  Repeating the final corner makes

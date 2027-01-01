@@ -14,24 +14,41 @@ public final class SoftTire {
     public final int[] ring;
     public final int hubA;
     public final int hubB;
+    public final int wheelIndex;
+    /** Rest hub centre in Vnodo's X=forward, Z=lateral frame. */
+    public final double centerForward;
+    public final double centerLateral;
+    public final double centerUp;
     public final double radius;
     public final double halfWidth;
     public final PressureVolume chamber = new PressureVolume(180_000.0);
 
+    /** Legacy constructor for probes that do not need a wheel index. */
     public SoftTire(SoftBodyWorld world, double hubX, double hubZ, double radius, double halfWidth) {
+        this(world, -1, hubX, hubZ, radius, halfWidth);
+    }
+
+    public SoftTire(SoftBodyWorld world, int wheelIndex, double centerForward,
+                    double centerLateral, double radius, double halfWidth) {
+        this.wheelIndex = wheelIndex;
+        this.centerForward = centerForward;
+        this.centerLateral = centerLateral;
         this.radius = Math.max(0.18, radius);
+        this.centerUp = this.radius;
         this.halfWidth = Math.max(0.08, halfWidth);
         int segments = 14;
         this.ring = new int[segments];
         double centerY = this.radius;
         double axleY = centerY;
-        this.hubA = addNode(world, hubX, axleY, hubZ - this.halfWidth * 0.5, 3.0, "tire_hub");
-        this.hubB = addNode(world, hubX, axleY, hubZ + this.halfWidth * 0.5, 3.0, "tire_hub");
+        this.hubA = addNode(world, centerForward, axleY,
+                centerLateral - this.halfWidth * 0.5, 3.0, "tire_hub");
+        this.hubB = addNode(world, centerForward, axleY,
+                centerLateral + this.halfWidth * 0.5, 3.0, "tire_hub");
         for (int i = 0; i < segments; i++) {
             double angle = Math.PI * 2.0 * i / segments;
-            double x = hubX + Math.cos(angle) * this.radius;
+            double x = centerForward + Math.cos(angle) * this.radius;
             double y = centerY + Math.sin(angle) * this.radius;
-            this.ring[i] = addNode(world, x, y, hubZ, 4.0, "tire_tread");
+            this.ring[i] = addNode(world, x, y, centerLateral, 4.0, "tire_tread");
         }
 
         // Tread ring: circumferential springs plus a crossed belt for shear.
@@ -64,7 +81,7 @@ public final class SoftTire {
         SoftNode[] nodes = world.nodeArray();
         for (SoftTriangle triangle : this.chamber.triangles) {
             triangle.updateGeometry(nodes);
-            triangle.orientOutward(nodes, hubX, axleY, hubZ);
+            triangle.orientOutward(nodes, this.centerForward, this.centerUp, this.centerLateral);
         }
         this.chamber.computeVolume(nodes);
         this.chamber.check(nodes);

@@ -69,8 +69,12 @@ public final class WheelSuspension {
         SoftNode anchor = world.nodes.get(nodeIndex);
         // restLength is suspension travel above the wheel contact plane. The
         // chassis attachment sits one wheel radius plus restLength above the
-        // road; BAMNG nodes are world-space, so include both offsets.
-        double roadY = world.groundY + radius + restLength;
+        // road; BAMNG nodes are world-space, so include both offsets.  Use the
+        // heightmap under this wheel, not the truck centre: on a grade the
+        // centre sample is up to a block off and the suspension base would
+        // jump every tick.
+        double roadY = world.groundAt(anchor.position.x, anchor.position.z)
+                + radius + restLength;
         double compression = roadY - anchor.position.y;
 
         if (compression > -0.12) {

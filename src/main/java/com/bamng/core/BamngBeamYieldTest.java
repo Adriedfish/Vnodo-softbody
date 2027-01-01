@@ -17,6 +17,11 @@ public final class BamngBeamYieldTest {
         beam.maxPosStress = 32_700.0;
         beam.maxNegStress = -32_700.0;
         beam.beamStrength = 220_000.0;
+        // Beam damage now defaults to off: the world arms it only inside a
+        // confirmed crash window, which stopped a settling lattice from folding
+        // 7 MJ of its own structure.  This probe tests the material, so arm it.
+        beam.plasticEnabled = true;
+        beam.foldEnabled = true;
 
         b.position.x = 0.80; // 20 cm compression
         double before = beam.restLength;
@@ -37,6 +42,11 @@ public final class BamngBeamYieldTest {
         beam.maxPosStress = 32_700.0;
         beam.maxNegStress = -32_700.0;
         beam.beamStrength = 220_000.0;
+        // Beam damage now defaults to off: the world arms it only inside a
+        // confirmed crash window, which stopped a settling lattice from folding
+        // 7 MJ of its own structure.  This probe tests the material, so arm it.
+        beam.plasticEnabled = true;
+        beam.foldEnabled = true;
 
         b.position.x = 1.65; // 65 cm extension
         beam.solveForce(w.nodeArray());

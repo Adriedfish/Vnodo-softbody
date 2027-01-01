@@ -6,7 +6,7 @@ public final class BamngRenderHooks {
     /** Current Vextris bone during a CPU draw. */
     private static final ThreadLocal<String> BONE = new ThreadLocal<>();
     // Vextris meshes are authored in bone-pivot-local blocks.  The bone pivot
-    // is the translation drawParts()/cached() apply before rendering a bone;
+    // is the translation drawParts()/cachedBones() apply before rendering a bone;
     // the skin buffer needs it to turn the inverse-posed, bone-local vertex
     // back into full model space (otherwise every hood/tailgate vertex binds
     // to the wrong node and the fold lands on the tailgate).
@@ -62,6 +62,16 @@ public final class BamngRenderHooks {
             return false;
         }
         return name.contains("wheel") || name.contains("tire") || name.contains("rim");
+    }
+
+    /** Current draw bone is the bed-mounted spare (or its hoist). */
+    public static boolean isSpareBone() {
+        String bone = BONE.get();
+        if (bone == null) {
+            return false;
+        }
+        String name = bone.toLowerCase(java.util.Locale.ROOT);
+        return name.contains("spare");
     }
 
     public static void bonePivot(float x, float y, float z) {

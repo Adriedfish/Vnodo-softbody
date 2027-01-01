@@ -25,6 +25,13 @@ public final class TriangleCollision {
                                       double bx, double by, double bz,
                                       double cx, double cy, double cz,
                                       Vec3 out) {
+        if (!Double.isFinite(px) || !Double.isFinite(py) || !Double.isFinite(pz)
+                || !Double.isFinite(ax) || !Double.isFinite(ay) || !Double.isFinite(az)
+                || !Double.isFinite(bx) || !Double.isFinite(by) || !Double.isFinite(bz)
+                || !Double.isFinite(cx) || !Double.isFinite(cy) || !Double.isFinite(cz)) {
+            out.set(px, py, pz);
+            return 0.0;
+        }
         double abx = bx - ax, aby = by - ay, abz = bz - az;
         double acx = cx - ax, acy = cy - ay, acz = cz - az;
         double apx = px - ax, apy = py - ay, apz = pz - az;
@@ -73,7 +80,14 @@ public final class TriangleCollision {
             return sq(px - out.x, py - out.y, pz - out.z);
         }
 
-        double denom = 1.0 / (va + vb + vc);
+        double denomSum = va + vb + vc;
+        if (!Double.isFinite(denomSum) || Math.abs(denomSum) < 1.0e-12) {
+            // Degenerate triangle (all three points nearly collinear).  Use
+            // the centroid as a finite fallback instead of producing NaN.
+            out.set((ax + bx + cx) / 3.0, (ay + by + cy) / 3.0, (az + bz + cz) / 3.0);
+            return sq(px - out.x, py - out.y, pz - out.z);
+        }
+        double denom = 1.0 / denomSum;
         double v = vb * denom;
         double w = vc * denom;
         out.set(ax + abx * v + acx * w, ay + aby * v + acy * w, az + abz * v + acz * w);
@@ -90,6 +104,10 @@ public final class TriangleCollision {
                                         double cx, double cy, double cz,
                                         double nx, double ny, double nz,
                                         Vec3 closest) {
+        if (!Double.isFinite(nx) || !Double.isFinite(ny) || !Double.isFinite(nz)) {
+            closest.set(px, py, pz);
+            return 0.0;
+        }
         closestPoint(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz, closest);
         return (px - closest.x) * nx + (py - closest.y) * ny + (pz - closest.z) * nz;
     }
@@ -136,6 +154,55 @@ public final class TriangleCollision {
             hit.set(p0x + dx * t, p0y + dy * t, p0z + dz * t);
         }
         return t;
+    }
+
+    /** Closest points between two 3D segments; returns the distance. */
+    public static double segmentSegment(double p1x, double p1y, double p1z,
+                                        double q1x, double q1y, double q1z,
+                                        double p2x, double p2y, double p2z,
+                                        double q2x, double q2y, double q2z,
+                                        Vec3 c1, Vec3 c2) {
+        double d1x = q1x - p1x, d1y = q1y - p1y, d1z = q1z - p1z;
+        double d2x = q2x - p2x, d2y = q2y - p2y, d2z = q2z - p2z;
+        double rx = p1x - p2x, ry = p1y - p2y, rz = p1z - p2z;
+        double a = d1x*d1x + d1y*d1y + d1z*d1z;
+        double e = d2x*d2x + d2y*d2y + d2z*d2z;
+        double f = d2x*rx + d2y*ry + d2z*rz;
+        double s;
+        double t;
+        if (a <= 1.0e-12 && e <= 1.0e-12) {
+            s = 0.0;
+            t = 0.0;
+        } else if (a <= 1.0e-12) {
+            s = 0.0;
+            t = clamp(f / e, 0.0, 1.0);
+        } else {
+            double c = d1x*rx + d1y*ry + d1z*rz;
+            if (e <= 1.0e-12) {
+                t = 0.0;
+                s = clamp(-c / a, 0.0, 1.0);
+            } else {
+                double b = d1x*d2x + d1y*d2y + d1z*d2z;
+                double denom = a * e - b * b;
+                s = denom > 1.0e-12 ? clamp((b * f - c * e) / denom, 0.0, 1.0) : 0.0;
+                t = (b * s + f) / e;
+                if (t < 0.0) {
+                    t = 0.0;
+                    s = clamp(-c / a, 0.0, 1.0);
+                } else if (t > 1.0) {
+                    t = 1.0;
+                    s = clamp((b - c) / a, 0.0, 1.0);
+                }
+            }
+        }
+        c1.set(p1x + d1x * s, p1y + d1y * s, p1z + d1z * s);
+        c2.set(p2x + d2x * t, p2y + d2y * t, p2z + d2z * t);
+        double dx = c1.x - c2.x, dy = c1.y - c2.y, dz = c1.z - c2.z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private static double clamp(double value, double min, double max) {
+        return value < min ? min : Math.min(value, max);
     }
 
     /** Barycentric weights for a point already projected onto the triangle. */

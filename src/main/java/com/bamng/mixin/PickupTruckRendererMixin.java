@@ -44,7 +44,7 @@ public abstract class PickupTruckRendererMixin {
         return VextrisMeshes.byGeometry(geometry);
     }
 
-    /** drawParts()/cached() translate to each bone pivot before emitting parts. */
+    /** drawParts()/cachedBones() translate to each bone pivot before emitting parts. */
     @Redirect(
             method = "drawParts",
             at = @At(value = "INVOKE",
@@ -57,7 +57,7 @@ public abstract class PickupTruckRendererMixin {
     }
 
     @Redirect(
-            method = "cached",
+            method = "cachedBones",
             at = @At(value = "INVOKE",
                     target = "Lcom/mojang/blaze3d/vertex/PoseStack;m_252880_(FFF)V",
                     remap = false),

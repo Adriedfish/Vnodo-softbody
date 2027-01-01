@@ -18,8 +18,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * Vnodo takes the crush-field input, not the damage model.
  *
  * <p>Vettura still owns {@code hurt}, {@code lost}, {@code bent},
- * {@code hull}, {@code applyTo} and the authored parts.  Only the solver
- * input is redirected: while a Vnodo-managed truck is active and the source
+ * {@code hull}, {@code applyTo} and the authored parts.  The solver and shedding
+ * inputs are redirected: while a Vnodo-managed truck is active and the source
  * is Vnodo, {@code crushTick()} is skipped and {@code crushField()} returns
  * the field generated from the Vnodo lattice.  That makes Vettura rebuild
  * its own collision boxes and hull from Vnodo's permanent displacement.</p>
@@ -29,6 +29,18 @@ public class VnodoDamageInputMixin {
     @Shadow(remap = false)
     @Final
     private PickupTruckEntity truck;
+
+    // Both paths set the lost mask BEFORE spawning a VehiclePartEntity.
+    // Leave the mesh available for Vnodo's disconnected-cluster renderer.
+    @Inject(remap = false, method = "shed", at = @At("HEAD"), cancellable = true)
+    private void vnodo$ownShedding(CallbackInfo ci) {
+        if (vnodo$ownsField()) ci.cancel();
+    }
+
+    @Inject(remap = false, method = "knockOff", at = @At("HEAD"), cancellable = true)
+    private void vnodo$ownKnockOff(CallbackInfoReturnable<Boolean> cir) {
+        if (vnodo$ownsField()) cir.setReturnValue(false);
+    }
 
     private boolean vnodo$ownsField() {
         if (!VnodoConfig.enabled() || !"vnodo".equalsIgnoreCase(VnodoConfig.source())) {

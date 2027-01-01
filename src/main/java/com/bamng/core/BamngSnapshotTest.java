@@ -46,6 +46,14 @@ public final class BamngSnapshotTest {
         check(Math.abs(beam.restLength - 0.75) < 1.0e-9, "beam plastic rest length restored");
         check(Math.abs(beam.plasticStrain - 0.25) < 1.0e-9, "beam plastic strain restored");
         check(beam.deformed, "beam deformed flag restored");
+        beam.tearDamage=0.375f;
+        byte[] torn=SoftBodySnapshot.saveVehicleState(world);
+        beam.resetDamageState();
+        check(beam.tearDamage==0,"repair");
+        SoftBodySnapshot.loadVehicleState(world,torn);
+        check(beam.tearDamage==0.375f,"partial tear restored");
+        SoftBodySnapshot.load(world,saved);
+        check(beam.tearDamage==0,"legacy snapshot");
         System.out.println("SNAPSHOT OK bytes=" + saved.length);
     }
 

@@ -57,7 +57,7 @@ public final class BamngSoftBodyRenderer {
                 if (triangle.broken || triangle.degenerate()) {
                     continue;
                 }
-                float[] color = colorFor(nodes[triangle.a].group0, nodes[triangle.a].part);
+                float[] color = colorFor(nodes[triangle.a].group0);
                 quad(consumer, matrix, nodes[triangle.a], nodes[triangle.b], nodes[triangle.c], color);
             }
             // Draw the tire chambers slightly brighter; they are the E3
@@ -111,10 +111,7 @@ public final class BamngSoftBodyRenderer {
                 .endVertex();
     }
 
-    private static float[] colorFor(String group, String part) {
-        if (part != null && part.startsWith("tire")) {
-            return new float[]{0.95F, 0.55F, 0.12F, 0.30F};
-        }
+    private static float[] colorFor(String group) {
         return switch (group == null ? "body" : group) {
             case "front" -> new float[]{0.95F, 0.25F, 0.18F, 0.30F};
             case "tailgate" -> new float[]{0.25F, 0.55F, 0.95F, 0.30F};

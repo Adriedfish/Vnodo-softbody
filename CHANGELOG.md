@@ -1,5 +1,77 @@
 # Vnodo 更新日志 / Changelog
 
+## 0.72beta
+
+- Updated front crush, roof buckling and pickup bed deformation.
+- Vnodo handles separation for managed T15 pickups using remaining structural connections.
+- Added 500, 250 and 125 mm collision box subdivision options.
+- Requires Vettura Forge 1.2.9. Vextris 0.1.6 recommended.
+
+Most fixes in this build were checked in headless tests. 0.72beta has not finished full in-game acceptance. Known issues include possible stale collision boxes after repairs and performance spikes in severe crashes. Single-player testing is recommended. Multiplayer synchronization and first-impact detachment are experimental.
+
+## 0.7.2-rc10
+
+- Tie soft-mode mount yielding and compression to region tuning, retain more crush after unloading, and localize roof and bed buckling.
+- Subdivide tilted and yawed collision volumes at selectable 500, 250 or 125 mm target spacing.
+- Reuse snapshot cursors and pose buffers. Split beam and integration loops.
+- Add optional 30-second barrier history with a permanent strain heat map.
+
+## 0.7.2-rc9
+
+- Localize permanent creases with plastic strain and blend neighbouring folds.
+- Resolve two-vehicle contacts at the actual hit point with mass-weighted reactions, full tick sweeps and repeatable damage.
+- Reject disjoint swept shells before triangle traversal and report slow vehicle pairs separately.
+
+## 0.7.2-rc8
+
+- Sample tread support from the collision box top and separate supported path lips from wall impacts.
+- Resolve shallow ramp contacts against the road surface and recheck walls after a seam.
+- Skip empty space above cached terrain, buffer tick traces and add mixed-surface regressions.
+
+## 0.7.2-rc7
+
+- Sweep through thin blocks and recheck contacts after crush projection.
+- Derive shell inertia and interpolation from the chassis pose. Synchronize wheel travel, spin, steering and contact by axle and side.
+- Limit rising launch force. Check parked motion and require zero measured barrier intrusion in the physics suite.
+
+## 0.7.2-rc6
+
+- Pin Vettura to Forge 1.20.1 version 1.2.9 on both sides. Compile against Vextris 0.1.6.
+- Follow the renderer pivot in cachedBones and convert slope fixtures to RoadShape.ONE.
+- Run the physics checks against the same Vettura build used for compilation.
+
+## 0.7.2-rc5
+
+- Model inclined A-pillar yielding and local roof folding. Measure both sides of the cab.
+- Use surviving cab-floor connections for part release. Keep door seams independent and brace the tailgate internally.
+- Render unclaimed loose parts in world space and include debris in node previews.
+- Exercise single remaining mounts, complete separation, falling, rest and repair.
+
+## 0.7.2-rc4
+
+- Separate upper cab longitudinal compression from tensile response and vertical posts.
+- Use a nonnegative linear pressure profile over the supported crossmember during offset impacts.
+- Transfer swept upper cab ground reactions to the chassis during rollover.
+- Measure top-row deformation and follow both severe offset crashes for four seconds.
+
+## 0.7.2-rc3
+
+- Separate tensile opening from compressive travel on short front joints.
+- Allow progressive longitudinal cab folding and additional mount travel.
+- Add an equal-scale eight-case T15 rigid barrier replay. This is a simulation regression suite, not a safety rating.
+
+## 0.7.2-rc2 · 偏撞修订
+
+- 按横梁接触范围计算偏撞力臂，加入车架和外板的切向摩擦。
+- 内部压溃冲量扣除重复的偏航分量。增加左右偏撞、累计转角和断裂位置对照。
+
+## 0.7.2-rc1 · 元旦候选版
+
+- 低速接近墙面时更早细分碰撞计算，减轻轻碰产生的夸张折痕。
+- 发动机舱纵向梁按位置逐步压溃，车架接触时计入外板已承受的制动作用。
+- 褶皱高度随永久缩短量平滑变化，增加分区压缩测量与多起点回放。
+- 未做完整游戏内验收，高速形变、斜坡接触和车辆之间的碰撞仍需实测。
+
 ## 0.7.1-beta (2026-11-22)
 
 ### 中文

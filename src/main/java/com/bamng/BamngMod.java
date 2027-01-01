@@ -13,6 +13,11 @@ public final class BamngMod {
     public static final String MODID = "vnodo";
     public static final Logger LOGGER = LogUtils.getLogger();
 
+    /** The game directory (where logs/ and config/ live). */
+    public static java.nio.file.Path gameDirectory() {
+        return FMLPaths.GAMEDIR.get();
+    }
+
     public BamngMod() {
         VnodoConfig.setConfigPath(FMLPaths.CONFIGDIR.get().resolve("vnodo-client.properties"));
         VnodoConfig.load();

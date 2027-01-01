@@ -132,10 +132,11 @@ dependencies {
 
     // Vettura is a runtime prerequisite.  It is compiled against only; it is
     // never shaded into the BAMNG jar.
-    compileOnly files('libs/vettura-1.2.1.jar')
+    configurations.testCompileOnly.extendsFrom(configurations.compileOnly)
+    compileOnly files('libs/vettura-forge-1.20.1-1.2.9.jar')
     // Vextris is Vettura's mesh backend. Compile only; it is a runtime
     // prerequisite just like Vettura and is never shaded into BAMNG.
-    compileOnly files('libs/vextris-forge-1.20.1-0.1.4.2.jar')
+    compileOnly files('libs/vextris-forge-1.20.1-0.1.6.jar')
 
     // Forge already ships Mixin at runtime; compile only here.
     implementation 'org.spongepowered:mixin:0.8.5'

@@ -93,35 +93,29 @@ public final class VnodoCollisionField {
      * boxes.  The field is reused; only version changes when its values move.
      */
     public void update(double truckX, double truckY, double truckZ, float truckYaw) {
-        double modelYaw = Math.toRadians(180.0 - truckYaw);
-        double cos = Math.cos(modelYaw);
-        double sin = Math.sin(modelYaw);
+        update(new org.joml.Quaternionf().rotationY((float) Math.toRadians(180 - truckYaw)));
+    }
+
+    public void update(org.joml.Quaternionfc orientation) {
+        var inverse = new org.joml.Quaternionf(orientation).normalize().conjugate();
+        var local = new org.joml.Vector3f();
+        boolean[] detached = this.body.world.detachedMask();
+        if (!java.util.Arrays.equals(mappedDetached, detached)) buildNearestMap();
         for (int i = 0; i < this.body.world.nodes.size(); i++) {
             SoftNode node = this.body.world.nodes.get(i);
-            // Same rest pose used by BamngVetturaPhysicsClient.init(): the
-            // model frame is X=lateral, Y=up, Z=-longitudinal.  Tire nodes
-            // are authored at absolute road height; they are excluded from
-            // the frame map below, but this branch keeps the formula honest.
-            boolean tire = node.part != null && node.part.startsWith("tire");
-            double restY = node.rest.y;
-            if (!tire) {
-                restY -= this.body.baseY;
+            if (detached != null && i < detached.length && detached[i]) {
+                // A detached wheel/bumper/tailgate must not remain in the
+                // rigid collision hull at its old authored position.
+                this.nodeF[i] = 0.0;
+                this.nodeR[i] = 0.0;
+                this.nodeY[i] = 0.0;
+                continue;
             }
-            double restX = truckX + node.rest.z * cos - node.rest.x * sin;
-            double restZ = truckZ - node.rest.z * sin - node.rest.x * cos;
-            double dentX = node.targetX + node.plasticX;
-            double dentY = node.targetY + node.plasticY;
-            double dentZ = node.targetZ + node.plasticZ;
-            double dx = dentX - restX;
-            double dy = dentY - (truckY + restY);
-            double dz = dentZ - restZ;
-            // Inverse of Vettura's model rotation.  The authored frame's
-            // forward axis is -Z, so f = -bodyZ, r = bodyX.
-            double bodyX = dx * cos - dz * sin;
-            double bodyZ = dx * sin + dz * cos;
-            this.nodeF[i] = -bodyZ;
-            this.nodeR[i] = bodyX;
-            this.nodeY[i] = dy;
+            inverse.transform(local.set(node.position.x - node.targetX,
+                    node.position.y - node.targetY, node.position.z - node.targetZ));
+            this.nodeF[i] = -local.z;
+            this.nodeR[i] = local.x;
+            this.nodeY[i] = local.y;
         }
 
         long nextChecksum = 0L;
@@ -164,7 +158,11 @@ public final class VnodoCollisionField {
         }
     }
 
+    private boolean[] mappedDetached;
+
     private void buildNearestMap() {
+        boolean[] mask = body.world.detachedMask();
+        mappedDetached = mask == null ? null : mask.clone();
         int nodeCount = this.body.world.nodes.size();
         int ny = this.frame.ny;
         int nr = this.frame.nr;
@@ -182,8 +180,7 @@ public final class VnodoCollisionField {
             double dc = Double.POSITIVE_INFINITY;
             for (int i = 0; i < nodeCount; i++) {
                 SoftNode node = this.body.world.nodes.get(i);
-                if ((node.part != null && node.part.startsWith("tire"))
-                        || "wheel".equals(node.group0)) {
+                if (node.roadWheel() || (mask != null && mask[i])) {
                     continue;
                 }
                 double dx = frameF - node.rest.x;

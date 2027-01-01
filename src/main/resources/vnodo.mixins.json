@@ -6,11 +6,15 @@
   "client": [
     "VnodoDamageInputMixin",
     "VehicleDamageAccess",
+    "TruckPartAccess",
+    "TruckTiltMixin",
     "VehicleDentsMixin",
     "PickupTruckRendererMixin",
+    "VehiclePartRendererMixin",
     "MeshGpuCacheMixin",
     "VetturaRendererRegistrationMixin",
-    "VnodoSettingsMixin"
+    "VnodoSettingsMixin",
+    "VetturaPhysicsTickMixin"
   ],
   "injectors": {
     "defaultRequire": 1

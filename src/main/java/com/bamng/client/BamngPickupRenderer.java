@@ -32,6 +32,10 @@ public final class BamngPickupRenderer extends EntityRenderer<PickupTruckEntity>
     private static final double SKIN_DISTANCE_SQ = SKIN_DISTANCE * SKIN_DISTANCE;
     private final PickupTruckRenderer delegate;
 
+    public PickupTruckRenderer loosePartRenderer() {
+        return delegate;
+    }
+
     public BamngPickupRenderer(EntityRendererProvider.Context context) {
         super(context);
         this.shadowRadius = 1.2F;
@@ -72,9 +76,6 @@ public final class BamngPickupRenderer extends EntityRenderer<PickupTruckEntity>
         boolean nearEnough = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition()
                 .distanceToSqr(truck.position()) <= SKIN_DISTANCE_SQ;
         boolean deform = skin != null && skin.active() && nearEnough
-                && (skin.frontDepth() > 0.004 || skin.rearDepth() > 0.004
-                    || skin.bodyDepth() > 0.004
-                    || skin.hasFrontField())
                 && !Boolean.getBoolean("bamng.noskin");
         if (deform && !deformLogged) {
             deformLogged = true;
@@ -89,11 +90,14 @@ public final class BamngPickupRenderer extends EntityRenderer<PickupTruckEntity>
             long vertexDelta = Math.max(0L, vertexCalls - lastLoggedVertexCalls);
             lastLoggedVertexCalls = vertexCalls;
             com.bamng.BamngMod.LOGGER.info(
-                    "BAMNG deform state deform={} maxDelta={} appliedVerts={} skinnedVerts={} front={} rear={} near={}",
+                    "BAMNG deform state deform={} maxDelta={} appliedVerts={} skinnedVerts={} front={} rear={} near={} field={} body={} maxSq={}",
                     deform, skin == null ? -1.0 : skin.delta(),
                     BamngRenderState.appliedVertices(), vertexDelta,
                     skin == null ? -1.0 : skin.frontDepth(),
-                    skin == null ? -1.0 : skin.rearDepth(), nearEnough);
+                    skin == null ? -1.0 : skin.rearDepth(), nearEnough,
+                    skin != null && skin.fieldActive,
+                    skin == null ? -1.0 : skin.bodyDepth,
+                    skin == null ? -1.0 : skin.smoothedMaxSq);
         }
         // The CPU bone path exists only so the skin buffer can see every
         // vertex.  A resting truck must keep Vextris' GPU cache, otherwise
@@ -114,11 +118,9 @@ public final class BamngPickupRenderer extends EntityRenderer<PickupTruckEntity>
             // left the front shell visibly detached from the body ("没蒙上").
             // The skin buffer only moves vertices in the active crush zone;
             // the rest of the body remains untouched.
-            BamngRenderHooks.mainSkin(skin != null
-                    && (skin.rearDepth() > 0.004 || skin.frontDepth() > 0.004
-                        || skin.bodyDepth() > 0.004));
-            BamngRenderHooks.frontShellRearOnly(skin != null
-                    && skin.rearDepth() > 0.004 && skin.frontDepth() <= 0.004);
+            BamngRenderHooks.mainSkin(deform);
+            BamngRenderHooks.frontShellRearOnly(deform
+                    && !skin.hasFrontField());
             long start = BamngRenderStats.enabled() ? System.nanoTime() : 0L;
             this.delegate.render(truck, entityYaw, partialTick, pose, source, light);
             // The skin buffer fills these during delegate.render; the HUD is

@@ -14,9 +14,9 @@ import java.util.WeakHashMap;
  * Per-truck per-vertex skin field.
  *
  * <p>Every BAMNG node has a rest offset relative to the truck.  Each client
- * tick we store the node's current world delta.  The renderer converts each
- * emitted vertex from camera space to world space, adds the weighted local
- * node delta, then converts it back.  Nothing here assumes a mesh name, a
+ * tick we rotate the node displacement into the full model frame. The
+ * renderer applies it without round-tripping through float world positions.
+ * Nothing here assumes a mesh name, a
  * vehicle type, or a Vextris bone layout.</p>
  */
 public final class BamngRenderState {
@@ -45,9 +45,8 @@ public final class BamngRenderState {
         // near zero.  Keeping the old entity-yaw frame made every front vertex
         // bind to the tailgate nodes.
         skin.yaw = 180.0F - truckYaw;
-        double modelYaw = Math.toRadians(skin.yaw);
-        double modelCos = Math.cos(modelYaw);
-        double modelSin = Math.sin(modelYaw);
+        var inverse = truck.orientation(1.0F, new org.joml.Quaternionf()).normalize().conjugate();
+        var local = new org.joml.Vector3f();
         int rigidCount = 0;
         for (int i = 0; i < nodes.size(); i++) {
             SoftNode node = nodes.get(i);
@@ -58,14 +57,15 @@ public final class BamngRenderState {
             // permanent plastic offset; using it as "rest" cancelled the very
             // dent the skin was supposed to show (cab/roof folds survived,
             // nose folds disappeared).
-            double dx = node.targetX - truckX;
-            double dz = node.targetZ - truckZ;
-            skin.restX[i] = dx * modelCos - dz * modelSin;
-            skin.restY[i] = node.targetY - truckY;
-            skin.restZ[i] = dx * modelSin + dz * modelCos;
-            skin.rigid[i] = node.group0 != null && node.group0.equals("wheel")
-                    || node.part != null && node.part.startsWith("tire");
+            inverse.transform(local.set(node.targetX - truckX, node.targetY - truckY, node.targetZ - truckZ));
+            skin.restX[i] = local.x;
+            skin.restY[i] = local.y;
+            skin.restZ[i] = local.z;
+            skin.rigid[i] = node.roadWheel();
             skin.front[i] = "front".equals(node.group0);
+            if ("spare_tire".equals(node.part)) {
+                skin.spareIndex = i;
+            }
             if (skin.rigid[i]) {
                 rigidCount++;
             }
@@ -90,6 +90,12 @@ public final class BamngRenderState {
     /** Called every client tick; stores current node displacement. */
     public static void update(PickupTruckEntity truck, List<SoftNode> nodes, double worldDent,
                               double truckX, double truckY, double truckZ, float truckYaw) {
+        update(truck, nodes, null, worldDent, truckX, truckY, truckZ, truckYaw);
+    }
+
+    public static void update(PickupTruckEntity truck, List<SoftNode> nodes,
+                              boolean[] detachedMask, double worldDent,
+                              double truckX, double truckY, double truckZ, float truckYaw) {
         Skin skin = SKINS.get(truck);
         if (skin == null || skin.size != nodes.size()) {
             capture(truck, nodes, truckX, truckY, truckZ, truckYaw);
@@ -102,16 +108,11 @@ public final class BamngRenderState {
         skin.originY = truckY;
         skin.originZ = truckZ;
         skin.yaw = 180.0F - truckYaw;
+        skin.detached = detachedMask;
         // HUD near-distance stats describe this frame's skin queries, not the
         // lifetime average since the skin was built.
         skin.resetQueryStats();
-        // frontDepth is injected after update(), so an early return here can
-        // otherwise leave dx/dy/dz and hasFrontField from the previous frame
-        // alive.  A later setFrontDepth() would then skin the new nose through
-        // stale node travel.  Clear the per-frame field before the fast exit.
-        java.util.Arrays.fill(skin.dx, 0.0);
-        java.util.Arrays.fill(skin.dy, 0.0);
-        java.util.Arrays.fill(skin.dz, 0.0);
+        // Every entry is overwritten below, including detached nodes.
         skin.frontMaxSq = 0.0;
         skin.smoothedMaxSq = 0.0;
         skin.frontSmoothMaxSq = 0.0;
@@ -121,63 +122,85 @@ public final class BamngRenderState {
         // tailgate groups.  Sample it before the fast exit so a side/cab hit
         // can start the CPU skin even when frontDepth/rearDepth are still zero.
         double bodyPlastic = 0.0;
+        double anyPlastic = 0.0;
+        double plasticDent=0;
         for (int i = 0; i < nodes.size(); i++) {
             SoftNode node = nodes.get(i);
-            if (skin.rigid[i] || "front".equals(node.group0) || "tailgate".equals(node.group0)) {
-                continue;
-            }
             double p2 = node.plasticX * node.plasticX
                     + node.plasticY * node.plasticY
                     + node.plasticZ * node.plasticZ;
+            if (p2>plasticDent && ("front".equals(node.group0) || "tailgate".equals(node.group0))) {
+                plasticDent=p2;
+                skin.dentLocalX=node.localX;
+                skin.dentLocalY=node.localY;
+                skin.dentLocalZ=node.localZ;
+            }
+            if (p2 > anyPlastic) {
+                anyPlastic = p2;
+            }
+            if (skin.rigid[i] || "front".equals(node.group0) || "tailgate".equals(node.group0)) {
+                continue;
+            }
             if (p2 > bodyPlastic) {
                 bodyPlastic = p2;
             }
         }
+        // The node field itself is the render signal.  frontDepth/rearDepth
+        // used to gate this pass and then add an authored fold on top; that
+        // double-counted the deformation and let a scalar dent hide a rigid
+        // lattice.  Keep the pass alive whenever any node has real plastic.
+        skin.fieldActive = anyPlastic > 0.0004;
         skin.bodyDepth = bodyPlastic > 0.0004
                 ? Math.min(1.0, Math.sqrt(bodyPlastic)) : 0.0;
-        boolean wasFrontActive = skin.frontDepth > 0.004 || skin.rearDepth > 0.004
-                || skin.bodyDepth > 0.004;
-        // An undamaged (or tailgate-only) truck needs no per-tick 314-node
-        // diffuse pass.  The CPU skin only exists for the authored front
-        // shell, so gate the update on the front signal, not on every panel:
-        // a permanent tailgate crease used to keep this pass alive forever.
-        if (!wasFrontActive) {
-            return;
-        }
-        double yaw = Math.toRadians(180.0 - truckYaw);
-        double yawCos = Math.cos(yaw);
-        double yawSin = Math.sin(yaw);
-        skin.yawCos = yawCos;
-        skin.yawSin = yawSin;
+        // Always rebuild the displacement field.  The old early return was
+        // gated on plastic/frontDepth and missed purely elastic node motion;
+        // the per-vertex skin is still gated by Skin.active() after smoothing,
+        // so an undamaged truck does not pay the Vextris path.
+        var inverse = truck.orientation(1.0F, new org.joml.Quaternionf()).normalize().conjugate();
+        var local = new org.joml.Vector3f();
         double maxSq = 0.0;
         skin.frontMaxSq = 0.0;
         for (int i = 0; i < nodes.size(); i++) {
             SoftNode node = nodes.get(i);
-            double rx = skin.restX[i];
-            double rz = skin.restZ[i];
-            double restX = truckX + rx * yawCos + rz * yawSin;
-            double restY = truckY + skin.restY[i];
-            double restZ = truckZ - rx * yawSin + rz * yawCos;
-            // Use the permanent plastic rest shape for rendering.  The live
-            // node position can lag the anchor spring by several centimetres
-            // right after impact, which made a 0.25 m dent render as 1 cm.
-            // target + plastic is the shape the panel will keep.
-            double dentX = node.targetX + node.plasticX;
-            double dentY = node.targetY + node.plasticY;
-            double dentZ = node.targetZ + node.plasticZ;
+            // Rest pose of this node in world space.  updateTargets() already
+            // rotates the undeformed anchor by the truck's complete pose
+            // (yaw + pitch + roll), so node.target is the rest frame of this
+            // tick.  Rebuilding it with the yaw-only captured rest (the old
+            // code) mismatched the real frame on every slope: all nodes got a
+            // spurious elastic delta equal to the pitch/roll offset and the
+            // skinned panels sheared while climbing or turning on a grade.
+            double restX = node.targetX;
+            double restY = node.targetY;
+            double restZ = node.targetZ;
+            // Render the actual lattice position, not target + plastic.  The
+            // plastic field is a permanent rest-shape offset used by the
+            // anchor and the HUD; the live position is where the solver
+            // actually put the node.  Using target + plastic let a 1.2 m
+            // scalar dent draw while the physical front layer had moved only
+            // 3 cm, which is exactly the "fake" mismatch this pass is fixing.
+            double dentX = node.position.x;
+            double dentY = node.position.y;
+            double dentZ = node.position.z;
             double dx = dentX - restX;
             double dy = dentY - restY;
             double dz = dentZ - restZ;
+            double d2 = dx * dx + dy * dy + dz * dz;
             if (skin.rigid[i]) {
                 // Wheels are drawn through their own unskinned geometry; their
                 // lattice deltas include the spinning rigid transform and used
                 // to leak a 1.4 m outlier into the body skin.
                 dx = dy = dz = 0.0;
+                d2 = 0.0;
+            } else if (detachedMask != null && i < detachedMask.length
+                    && detachedMask[i]) {
+                // Independent debris has its own world-space draw pass.
+                dx = dy = dz = 0.0;
+                d2 = 0.0;
             }
-            skin.dx[i] = dx;
-            skin.dy[i] = dy;
-            skin.dz[i] = dz;
-            double d2 = dx * dx + dy * dy + dz * dz;
+            inverse.transform(local.set(dx, dy, dz));
+            skin.dx[i] = local.x;
+            skin.dy[i] = local.y;
+            skin.dz[i] = local.z;
             if (d2 > maxSq) {
                 maxSq = d2;
             }
@@ -190,26 +213,6 @@ public final class BamngRenderState {
         // tears adjacent triangles apart (the body disappears into culled
         // fragments).  Two smoothing passes keep the mesh closed while a
         // 0.25 m dent still spans several nodes.
-        double plasticDent = 0.0;
-        for (int i = 0; i < nodes.size(); i++) {
-            SoftNode node = nodes.get(i);
-            // Only the authored crush panels drive the visible fold.  Ground
-            // contact can push the bed floor / chassis anchors several metres
-            // into plastic while the truck is undamaged; using every node
-            // here made a parked truck render as a crushed wreck.
-            if (!"front".equals(node.group0) && !"tailgate".equals(node.group0)) {
-                continue;
-            }
-            double p2 = node.plasticX * node.plasticX
-                    + node.plasticY * node.plasticY
-                    + node.plasticZ * node.plasticZ;
-            if (p2 > plasticDent) {
-                plasticDent = p2;
-                skin.dentLocalX = node.localX;
-                skin.dentLocalY = node.localY;
-                skin.dentLocalZ = node.localZ;
-            }
-        }
         skin.smoothDisplacements();
         skin.maxDelta = Math.sqrt(maxSq);
         // No fallback to the all-node raw field: that field is contaminated
@@ -308,6 +311,7 @@ public final class BamngRenderState {
         private final double[] restZ;
         private final boolean[] rigid;
         private final boolean[] front;
+        private boolean[] detached;
         private final double[] dx;
         private final double[] dy;
         private final double[] dz;
@@ -322,17 +326,40 @@ public final class BamngRenderState {
         /** Rest-position keyed weight cache.  Stable across frames, so a
          *  vertex is searched once instead of once per Vextris buffer. */
         private final LongLongCache weightCache = new LongLongCache();
-        private final int[] bestIndexScratch = {-1, -1, -1};
-        private final double[] bestDistScratch = {Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE};
+        private final double[] weightsScratch = new double[4];
+        private final int[] bestIndexScratch = {-1, -1, -1, -1};
+        private final double[] bestDistScratch = {Double.MAX_VALUE, Double.MAX_VALUE,
+                Double.MAX_VALUE, Double.MAX_VALUE};
+        /**
+         * Bones per vertex.  3 is the historical path (packed as 3x10 index bits
+         * + 3x8 weight bits).  4 packs through {@link com.bamng.core.BindingCodec}
+         * with an implicit fourth weight; it is selectable with
+         * -Dvnodo.bind.bones=4 and defaults to 3 until it has been seen in game.
+         */
+        private static final int BONES =
+                Math.max(3, Math.min(4, Integer.getInteger("vnodo.bind.bones", 3)));
+
+        /** Sorted top-N nearest-node insert, N = {@link #BONES}. */
+        private void consider(int[] bestIndex, double[] bestDist, double d2, int index) {
+            for (int slot = 0; slot < BONES; slot++) {
+                if (d2 < bestDist[slot]) {
+                    for (int shift = BONES - 1; shift > slot; shift--) {
+                        bestDist[shift] = bestDist[shift - 1];
+                        bestIndex[shift] = bestIndex[shift - 1];
+                    }
+                    bestDist[slot] = d2;
+                    bestIndex[slot] = index;
+                    return;
+                }
+            }
+        }
         private double originX;
         private double originY;
         private double originZ;
         private float yaw;
-        private float packYaw = Float.NaN;
-        private double packCos = 1.0;
-        private double packSin = 0.0;
         private double maxDelta;
         private int rigidCountValue;
+        private int spareIndex = -1;
         private static final double CELL = 0.8;
 
         private Skin(int size) {
@@ -376,9 +403,10 @@ public final class BamngRenderState {
                                 continue;
                             }
                             for (int j : bucket) {
-                                if (!this.rigid[j]) {
-                                    found.add(j);
-                                }
+                                // Grid cells are 0.8 m. Averaging every entry in 27
+                                // cells spread a corner strike across the entire hood.
+                                double x=restX[i]-restX[j], y=restY[i]-restY[j], z=restZ[i]-restZ[j];
+                                if (!rigid[j] && x*x+y*y+z*z <= 0.45*0.45) found.add(j);
                             }
                         }
                     }
@@ -404,10 +432,9 @@ public final class BamngRenderState {
          *  amount the vertex skin already moved the nose, so the authored fold
          *  only has to supply the remainder. */
         double frontSmoothZ;
-        /** Truck yaw used for the current update/smoothing pass. */
-        double yawSin = 0.0;
-        double yawCos = 1.0;
         double dentDepth;
+        /** True when any lattice node carries real plastic displacement. */
+        boolean fieldActive;
         /** Front-only crush depth used by the authored nose fold. */
         double frontDepth;
         /** Tailgate-only crush depth used by the rear fold. */
@@ -458,13 +485,11 @@ public final class BamngRenderState {
         }
 
         public boolean active() {
-            // Only the authored front shell is CPU-skinned.  Do not let a
-            // permanent tailgate crease, bed/chassis ground plastic, or normal
-            // front-node jiggle keep the expensive path and Vextris' GPU cache
-            // eviction alive.  frontDepth is the real crush signal (lattice
-            // plastic + crash proxy) and starts the fold on the first frame.
-            return this.frontDepth > 0.004 || this.rearDepth > 0.004
-                    || this.bodyDepth > 0.004;
+            // The lattice field is the only deformation source.  frontDepth
+            // remains as a HUD/diagnostic value, but it must not keep an empty
+            // authored nose fold alive.
+            return this.fieldActive || this.bodyDepth > 0.004 || elasticVisible
+                    || (folds!=null && folds.count()>0);
         }
 
         /** True when the lattice, rather than the damage fallback, has a usable displacement field. */
@@ -510,18 +535,29 @@ public final class BamngRenderState {
                 this.smoothZ = sz;
             }
             for (int i = 0; i < n; i++) {
+                if (this.detached != null && i < this.detached.length && this.detached[i]) {
+                    // Debris must not be pulled back into the body field by
+                    // its surviving edge neighbours.
+                    sx[i] = 0.0; sy[i] = 0.0; sz[i] = 0.0;
+                    continue;
+                }
                 int[][] neighbors = this.smoothNeighbors;
                 int[] row = neighbors == null ? null : neighbors[i];
                 double tx = 0.0, ty = 0.0, tz = 0.0;
                 int count = 0;
                 if (row != null) {
                     for (int j : row) {
+                        if (this.detached != null && j < this.detached.length && this.detached[j]) {
+                            continue;
+                        }
                         tx += this.dx[j]; ty += this.dy[j]; tz += this.dz[j];
                         count++;
                     }
                 }
                 if (count > 0) {
-                    sx[i] = tx / count; sy[i] = ty / count; sz[i] = tz / count;
+                    sx[i] = 0.35*dx[i]+0.65*tx/count;
+                    sy[i] = 0.35*dy[i]+0.65*ty/count;
+                    sz[i] = 0.35*dz[i]+0.65*tz/count;
                 } else {
                     sx[i] = this.dx[i]; sy[i] = this.dy[i]; sz[i] = this.dz[i];
                 }
@@ -541,20 +577,30 @@ public final class BamngRenderState {
                     // The front shell is authored at negative z, so rearward
                     // crush is positive model z.  Lateral sway must not cancel
                     // the authored nose fold; only rearward travel counts.
-                    double localDz = this.dx[i] * this.yawSin + this.dz[i] * this.yawCos;
+                    double localDz = this.dz[i];
                     if (localDz > 0.0) {
                         frontZ = Math.max(frontZ, localDz);
                     }
                 }
             }
             this.smoothedMaxSq = maxSq2;
+            // Ignore small suspension motion on intact panels. Hysteresis
+            // avoids switching GPU/CPU paths on every tick near the threshold.
+            elasticVisible = maxSq2 > (elasticVisible ? 0.015*0.015 : 0.025*0.025);
             this.frontSmoothMaxSq = frontMaxSq2;
             this.frontSmoothZ = frontZ;
         }
 
-        /** Adds the cached three-node lattice displacement to a world-space vertex. */
-        public void apply(Vector3f world, long vertexKey) {
+        private boolean elasticVisible;
+        com.bamng.core.PanelFolds folds;
+
+        /** Both the vertex and the cached displacements are model-local. */
+        public void applyLocal(Vector3f world, long vertexKey, Vector3f relief, org.joml.Matrix3f slope) {
             if (!active()) {
+                return;
+            }
+            if (BamngRenderHooks.isSpareBone() && spareIndex>=0) {
+                world.add((float)dx[spareIndex],(float)dy[spareIndex],(float)dz[spareIndex]);
                 return;
             }
             long packed = this.weightCache.get(vertexKey);
@@ -563,6 +609,27 @@ public final class BamngRenderState {
                 this.weightCache.put(vertexKey, packed);
             }
             if (packed < 0L) {
+                return;
+            }
+            if (BONES >= 4) {
+                double[] w=weightsScratch;
+                com.bamng.core.BindingCodec.weights(packed,w);
+                int a0 = com.bamng.core.BindingCodec.index(packed, 0);
+                int a1 = com.bamng.core.BindingCodec.index(packed, 1);
+                int a2 = com.bamng.core.BindingCodec.index(packed, 2);
+                int a3 = com.bamng.core.BindingCodec.index(packed, 3);
+                if (folds!=null && folds.count()>0) {
+                    folds.add(a0,w[0],world,relief,slope);
+                    folds.add(a1,w[1],world,relief,slope);
+                    folds.add(a2,w[2],world,relief,slope);
+                    folds.add(a3,w[3],world,relief,slope);
+                }
+                world.x += (float) (this.dx[a0] * w[0] + this.dx[a1] * w[1]
+                        + this.dx[a2] * w[2] + this.dx[a3] * w[3]);
+                world.y += (float) (this.dy[a0] * w[0] + this.dy[a1] * w[1]
+                        + this.dy[a2] * w[2] + this.dy[a3] * w[3]);
+                world.z += (float) (this.dz[a0] * w[0] + this.dz[a1] * w[1]
+                        + this.dz[a2] * w[2] + this.dz[a3] * w[3]);
                 return;
             }
             // The T15 lattice contains 542 nodes.  Nine-bit indices silently
@@ -575,6 +642,11 @@ public final class BamngRenderState {
             double w0 = ((packed >>> 30) & 0xFFL) / 255.0;
             double w1 = ((packed >>> 38) & 0xFFL) / 255.0;
             double w2 = ((packed >>> 46) & 0xFFL) / 255.0;
+            if (folds!=null && folds.count()>0) {
+                folds.add(i0,w0,world,relief,slope);
+                folds.add(i1,w1,world,relief,slope);
+                folds.add(i2,w2,world,relief,slope);
+            }
             world.x += (float) (this.dx[i0] * w0 + this.dx[i1] * w1 + this.dx[i2] * w2);
             world.y += (float) (this.dy[i0] * w0 + this.dy[i1] * w1 + this.dy[i2] * w2);
             world.z += (float) (this.dz[i0] * w0 + this.dz[i1] * w1 + this.dz[i2] * w2);
@@ -582,40 +654,21 @@ public final class BamngRenderState {
 
         /** Pack three nearest nodes and their normalized weights into one long. */
         private long packWeights(Vector3f world) {
-            // Look up the vertex in the truck's rest frame.  The grid and the
-            // node rest offsets are both local, so a moving/yawing truck never
-            // invalidates it and this path needs no per-node trig.
-            double yawCos;
-            double yawSin;
-            if (this.yaw != this.packYaw) {
-                double yaw = Math.toRadians(this.yaw);
-                this.packYaw = this.yaw;
-                this.packCos = Math.cos(yaw);
-                this.packSin = Math.sin(yaw);
-            }
-            yawCos = this.packCos;
-            yawSin = this.packSin;
-            double dx = world.x - this.originX;
-            double dz = world.z - this.originZ;
-            double lx = dx * yawCos - dz * yawSin;
-            double ly = world.y - this.originY;
-            double lz = dx * yawSin + dz * yawCos;
+            double lx = world.x, ly = world.y, lz = world.z;
             int cx = cell(lx);
             int cy = cell(ly);
             int cz = cell(lz);
             int[] bestIndex = this.bestIndexScratch;
             double[] bestDist = this.bestDistScratch;
-            bestIndex[0] = -1;
-            bestIndex[1] = -1;
-            bestIndex[2] = -1;
-            bestDist[0] = Double.MAX_VALUE;
-            bestDist[1] = Double.MAX_VALUE;
-            bestDist[2] = Double.MAX_VALUE;
+            java.util.Arrays.fill(bestIndex,-1);
+            java.util.Arrays.fill(bestDist,Double.MAX_VALUE);
             int radius = 0;
             while (true) {
                 for (int ix = cx - radius; ix <= cx + radius; ix++) {
                     for (int iy = cy - radius; iy <= cy + radius; iy++) {
                         for (int iz = cz - radius; iz <= cz + radius; iz++) {
+                            if (radius>0 && Math.abs(ix-cx)<radius && Math.abs(iy-cy)<radius
+                                    && Math.abs(iz-cz)<radius) continue;
                             List<Integer> bucket = this.grid.get(key(ix, iy, iz));
                             if (bucket == null) {
                                 continue;
@@ -639,16 +692,7 @@ public final class BamngRenderState {
                                 if (d2 > 2.8 * 2.8) {
                                     continue;
                                 }
-                                if (d2 < bestDist[0]) {
-                                    bestDist[2] = bestDist[1]; bestIndex[2] = bestIndex[1];
-                                    bestDist[1] = bestDist[0]; bestIndex[1] = bestIndex[0];
-                                    bestDist[0] = d2; bestIndex[0] = index;
-                                } else if (d2 < bestDist[1]) {
-                                    bestDist[2] = bestDist[1]; bestIndex[2] = bestIndex[1];
-                                    bestDist[1] = d2; bestIndex[1] = index;
-                                } else if (d2 < bestDist[2]) {
-                                    bestDist[2] = d2; bestIndex[2] = index;
-                                }
+                                consider(bestIndex, bestDist, d2, index);
                             }
                         }
                     }
@@ -680,20 +724,26 @@ public final class BamngRenderState {
                     double vy = ly - this.restY[index];
                     double vz = lz - this.restZ[index];
                     double d2 = vx * vx + vy * vy + vz * vz;
-                    if (d2 < bestDist[0]) {
-                        bestDist[2] = bestDist[1]; bestIndex[2] = bestIndex[1];
-                        bestDist[1] = bestDist[0]; bestIndex[1] = bestIndex[0];
-                        bestDist[0] = d2; bestIndex[0] = index;
-                    } else if (d2 < bestDist[1]) {
-                        bestDist[2] = bestDist[1]; bestIndex[2] = bestIndex[1];
-                        bestDist[1] = d2; bestIndex[1] = index;
-                    } else if (d2 < bestDist[2]) {
-                        bestDist[2] = d2; bestIndex[2] = index;
-                    }
+                    consider(bestIndex, bestDist, d2, index);
                 }
             }
             if (bestIndex[0] < 0) {
                 return -1L;
+            }
+            if (BONES >= 4) {
+                // Four-bone path: inverse-distance weights for four nodes, packed
+                // by BindingCodec (4x10 index bits + 3x7 weight bits, the fourth
+                // weight implied).  The codec is unit-tested headlessly.
+                double b0 = 1.0 / (0.035 + bestDist[0]);
+                double b1 = bestIndex[1] < 0 ? 0.0 : 1.0 / (0.035 + bestDist[1]);
+                double b2 = bestIndex[2] < 0 ? 0.0 : 1.0 / (0.035 + bestDist[2]);
+                double b3 = bestIndex[3] < 0 ? 0.0 : 1.0 / (0.035 + bestDist[3]);
+                return com.bamng.core.BindingCodec.pack(
+                        bestIndex[0],
+                        Math.max(0, bestIndex[1]),
+                        Math.max(0, bestIndex[2]),
+                        Math.max(0, bestIndex[3]),
+                        b0, b1, b2, b3);
             }
             double w0 = 1.0 / (0.035 + bestDist[0]);
             double w1 = bestIndex[1] < 0 ? 0.0 : 1.0 / (0.035 + bestDist[1]);
